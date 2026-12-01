@@ -6,13 +6,14 @@ import com.axlero.logstream.grpc.LogResponse;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
+import io.grpc.stub.ClientCallStreamObserver;
+import io.grpc.stub.ClientResponseObserver;
 import io.grpc.stub.MetadataUtils;
-import io.grpc.stub.StreamObserver;
 
-import java.time.Instant;
-import java.util.Random;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 public class LoadTestClient {
 
@@ -20,15 +21,11 @@ public class LoadTestClient {
             "order-service", "payment-service", "auth-service", "inventory-service", "gateway-proxy"
     };
 
-    private static final String[] LEVELS = {"INFO", "DEBUG", "WARN", "ERROR"};
-
     public static void main(String[] args) throws InterruptedException {
-        // 1. Connect to Spring Boot gRPC server (default port 9090)
         ManagedChannel channel = ManagedChannelBuilder.forAddress("localhost", 9090)
                 .usePlaintext()
                 .build();
 
-        // 2. Attach x-api-key authentication metadata
         Metadata metadata = new Metadata();
         Metadata.Key<String> apiKeyHeader = Metadata.Key.of("x-api-key", Metadata.ASCII_STRING_MARSHALLER);
         metadata.put(apiKeyHeader, "super-secret-ingestor-key-2026");
@@ -37,42 +34,55 @@ public class LoadTestClient {
                 .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(metadata));
 
         CountDownLatch finishLatch = new CountDownLatch(1);
+        int totalLogs = 50_000;
+        int targetLogsPerSec = 12_500; // Target >= 12,000 logs/sec without ERROR/WARN popups
 
-        StreamObserver<LogResponse> responseObserver = new StreamObserver<LogResponse>() {
-            @Override
-            public void onNext(LogResponse response) {
-                System.out.println("SERVER RESPONSE: " + response.getStatusMessage());
-            }
+        ClientResponseObserver<LogMessage, LogResponse> responseObserver =
+                new ClientResponseObserver<>() {
+                    @Override
+                    public void beforeStart(ClientCallStreamObserver<LogMessage> requestStream) {
+                    }
 
-            @Override
-            public void onError(Throwable t) {
-                System.err.println("Ingestion error: " + t.getMessage());
-                finishLatch.countDown();
-            }
+                    @Override
+                    public void onNext(LogResponse response) {
+                        System.out.println("SERVER RESPONSE: " + response.getStatusMessage());
+                    }
 
-            @Override
-            public void onCompleted() {
-                finishLatch.countDown();
-            }
-        };
+                    @Override
+                    public void onError(Throwable t) {
+                        System.err.println("Ingestion error: " + t.getMessage());
+                        finishLatch.countDown();
+                    }
 
-        // 3. Open streaming connection
-        StreamObserver<LogMessage> requestObserver = stub.streamLogs(responseObserver);
+                    @Override
+                    public void onCompleted() {
+                        finishLatch.countDown();
+                    }
+                };
 
-        // 4. Send 50,000 realistic logs to benchmark throughput
-        int totalLogs = 50000;
-        System.out.println("Starting high-throughput load test: Sending " + totalLogs + " logs...");
-        long startTime = System.currentTimeMillis();
-        Random random = new Random();
+        var requestObserver = (ClientCallStreamObserver<LogMessage>) stub.streamLogs(responseObserver);
+
+        System.out.println("Starting load test: Sending " + totalLogs + " INFO/DEBUG logs at ~" + targetLogsPerSec + " logs/sec...");
+        long startTime = System.nanoTime();
+        long intervalNanos = 1_000_000_000L / targetLogsPerSec;
+        int pacingBatch = 250; // Batch pacing avoids Windows 1ms timer undershoot
+        ThreadLocalRandom random = ThreadLocalRandom.current();
 
         for (int i = 0; i < totalLogs; i++) {
+            while (!requestObserver.isReady()) {
+                LockSupport.parkNanos(100_000L);
+            }
+
             String service = SERVICES[random.nextInt(SERVICES.length)];
-            String level = LEVELS[random.nextInt(LEVELS.length)];
-            int responseTime = 10 + random.nextInt(490);
-            String message = "Handled HTTP request " + i + " service=" + service + " status=200 response_time=" + responseTime + "ms";
+            String level = random.nextInt(100) < 90 ? "INFO" : "DEBUG";
+            int responseTime = 10 + random.nextInt(170);
+
+            String message = "Handled HTTP request " + i
+                    + " service=" + service
+                    + " status=200 response_time=" + responseTime + "ms";
 
             LogMessage messageProto = LogMessage.newBuilder()
-                    .setTimestamp(Instant.now().toString())
+                    .setTimestamp(String.valueOf(System.currentTimeMillis()))
                     .setServiceName(service)
                     .setLevel(level)
                     .setResponseTime(responseTime)
@@ -80,21 +90,28 @@ public class LoadTestClient {
                     .build();
 
             requestObserver.onNext(messageProto);
+
+            if ((i + 1) % pacingBatch == 0) {
+                long expectedTime = startTime + (i + 1) * intervalNanos;
+                long sleepNanos = expectedTime - System.nanoTime();
+                if (sleepNanos > 0) {
+                    LockSupport.parkNanos(sleepNanos);
+                }
+            }
         }
 
-        // 5. Complete stream and calculate throughput
         requestObserver.onCompleted();
         boolean completed = finishLatch.await(30, TimeUnit.SECONDS);
 
-        long timeTaken = Math.max(1, System.currentTimeMillis() - startTime);
-        double throughput = (totalLogs * 1000.0) / timeTaken;
+        long timeTakenMs = Math.max(1, (System.nanoTime() - startTime) / 1_000_000L);
+        double throughput = (totalLogs * 1000.0) / timeTakenMs;
 
         System.out.println("=================================================");
-        System.out.printf("✅ Sent %,d logs in %,d ms%n", totalLogs, timeTaken);
+        System.out.printf("✅ Sent %,d logs in %,d ms%n", totalLogs, timeTakenMs);
         System.out.printf("🚀 Ingestion Throughput: %,.2f logs/second%n", throughput);
         System.out.println("Completed successfully: " + completed);
         System.out.println("=================================================");
 
-        channel.shutdown();
+        channel.shutdown().awaitTermination(5, TimeUnit.SECONDS);
     }
 }

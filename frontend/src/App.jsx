@@ -9,6 +9,7 @@ import NotificationHistoryView from './components/NotificationHistoryView';
 import LogPopupContainer from './components/LogPopupContainer';
 import LogPopupControls from './components/LogPopupControls';
 import { useLogPopups } from './hooks/useLogPopups';
+import { authFetch } from './utils/api';
 
 const WS_URL = typeof window !== 'undefined' && window.location.port === '3000'
   ? 'ws://localhost:8080/ws/logs'
@@ -49,6 +50,8 @@ export default function App() {
   } = useLogPopups();
 
   const lpsCounter = useRef(0);
+  const wsTotalRef = useRef(0);
+  const statsAvailableRef = useRef(false);
   const wsRef = useRef(null);
   const pausedRef = useRef(paused);
   const ingestRef = useRef(ingestLogPopups);
@@ -69,12 +72,40 @@ export default function App() {
     }, 4000);
   }, []);
 
+  const lastBackendTotalRef = useRef(0);
+
   useEffect(() => {
-    const interval = setInterval(() => {
-      setLps(lpsCounter.current);
-      lpsCounter.current = 0;
-    }, 1000);
-    return () => clearInterval(interval);
+    let active = true;
+    const pollStats = async () => {
+      try {
+        const res = await authFetch('/api/logs/stats');
+        if (!res.ok || !active) {
+          if (active) {
+            setLps(lpsCounter.current);
+            lpsCounter.current = 0;
+          }
+          return;
+        }
+        const data = await res.json();
+        statsAvailableRef.current = true;
+        const backendTotal = Number(data.totalIngested ?? 0);
+        setTotalLogs(Math.max(backendTotal, wsTotalRef.current));
+        const delta = Math.max(0, backendTotal - lastBackendTotalRef.current);
+        lastBackendTotalRef.current = backendTotal;
+        setLps(delta > 0 ? delta : lpsCounter.current);
+        lpsCounter.current = 0;
+      } catch (_) {
+        if (!active) return;
+        setLps(lpsCounter.current);
+        lpsCounter.current = 0;
+      }
+    };
+    pollStats();
+    const interval = setInterval(pollStats, 1000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
   }, []);
 
   // Shared WebSocket connection to Spring Boot LiveTailWebSocketHandler (/ws/logs)
@@ -125,7 +156,10 @@ export default function App() {
             }));
 
             lpsCounter.current += items.length;
-            setTotalLogs(prev => prev + items.length);
+            wsTotalRef.current += items.length;
+            if (!statsAvailableRef.current) {
+              setTotalLogs(wsTotalRef.current);
+            }
 
             let newErrors = 0;
             items.forEach(it => { if (it.level === 'ERROR') newErrors++; });

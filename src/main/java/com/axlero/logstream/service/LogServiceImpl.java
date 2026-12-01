@@ -34,18 +34,7 @@ public class LogServiceImpl extends LogIngestionServiceGrpc.LogIngestionServiceI
             public void onNext(LogMessage logMessage) {
                 int current = receivedCount.incrementAndGet();
 
-                long timestamp = System.currentTimeMillis();
-                try {
-                    if (logMessage.getTimestamp() != null && !logMessage.getTimestamp().isBlank()) {
-                        String rawTs = logMessage.getTimestamp().trim();
-                        if (rawTs.chars().allMatch(Character::isDigit)) {
-                            timestamp = Long.parseLong(rawTs);
-                        } else {
-                            timestamp = Instant.parse(rawTs).toEpochMilli();
-                        }
-                    }
-                } catch (Exception ignored) {
-                }
+                long timestamp = parseTimestampFast(logMessage.getTimestamp());
 
                 String level = (logMessage.getLevel() != null && !logMessage.getLevel().isBlank())
                         ? logMessage.getLevel() : "INFO";
@@ -87,5 +76,28 @@ public class LogServiceImpl extends LogIngestionServiceGrpc.LogIngestionServiceI
                 responseObserver.onCompleted();
             }
         };
+    }
+
+    private static long parseTimestampFast(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return System.currentTimeMillis();
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return System.currentTimeMillis();
+        }
+        boolean allDigits = true;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c < '0' || c > '9') {
+                allDigits = false;
+                break;
+            }
+        }
+        try {
+            return allDigits ? Long.parseLong(trimmed) : Instant.parse(trimmed).toEpochMilli();
+        } catch (Exception ignored) {
+            return System.currentTimeMillis();
+        }
     }
 }

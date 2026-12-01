@@ -1,6 +1,7 @@
 
 package com.axlero.logstream.api;
 
+import com.axlero.logstream.pipeline.AsyncLogBatchProcessor;
 import com.axlero.logstream.search.LuceneQuerySanitizer;
 import org.apache.lucene.analysis.standard.StandardAnalyzer;
 import org.apache.lucene.index.Term;
@@ -11,6 +12,7 @@ import org.apache.lucene.search.MatchAllDocsQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.TermQuery;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -30,9 +32,31 @@ import java.util.Map;
 public class LogApiController {
 
     private final TimeSeriesService service;
+    private final AsyncLogBatchProcessor batchProcessor;
 
     public LogApiController(TimeSeriesService service) {
+        this(service, null);
+    }
+
+    @Autowired
+    public LogApiController(TimeSeriesService service, AsyncLogBatchProcessor batchProcessor) {
         this.service = service;
+        this.batchProcessor = batchProcessor;
+    }
+
+    // GET /api/logs/stats -> exact backend ingestion/indexing counters
+    @GetMapping("/stats")
+    public Map<String, Object> stats() {
+        if (batchProcessor == null) {
+            return Map.of("totalIngested", 0L, "totalIndexed", 0L, "totalDropped", 0L, "queueDepth", 0, "batchesProcessed", 0L);
+        }
+        return Map.of(
+                "totalIngested", batchProcessor.getTotalIngested(),
+                "totalIndexed", batchProcessor.getTotalIndexed(),
+                "totalDropped", batchProcessor.getTotalDropped(),
+                "queueDepth", batchProcessor.getQueueDepth(),
+                "batchesProcessed", batchProcessor.getBatchesProcessed()
+        );
     }
 
     // GET /api/logs/histogram?minutes=60&bucketSeconds=300&level=ERROR&serviceName=billing-api&text=timeout

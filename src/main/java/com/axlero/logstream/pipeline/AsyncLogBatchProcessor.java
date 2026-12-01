@@ -24,11 +24,11 @@ public class AsyncLogBatchProcessor {
 
     private static final Logger logger = LoggerFactory.getLogger(AsyncLogBatchProcessor.class);
 
-    @Value("${logstream.ingestion.buffer-capacity:100000}")
-    private int bufferCapacity = 100000;
+    @Value("${logstream.ingestion.buffer-capacity:250000}")
+    private int bufferCapacity = 250000;
 
-    @Value("${logstream.ingestion.batch-size:2000}")
-    private int batchSize = 2000;
+    @Value("${logstream.ingestion.batch-size:5000}")
+    private int batchSize = 5000;
 
     @Value("${logstream.ingestion.flush-interval-ms:50}")
     private long flushIntervalMs = 50;
@@ -42,6 +42,7 @@ public class AsyncLogBatchProcessor {
     private BlockingQueue<LogEntry> bufferQueue;
     private ScheduledExecutorService flusherExecutor;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean flushScheduled = new AtomicBoolean(false);
 
     // Metrics & Telemetry
     private final AtomicLong totalIngested = new AtomicLong(0);
@@ -98,8 +99,11 @@ public class AsyncLogBatchProcessor {
             return false;
         }
 
-        // Fast-path eager flush trigger if buffer reaches batch size threshold
-        if (bufferQueue.size() >= batchSize && flusherExecutor != null && !flusherExecutor.isShutdown()) {
+        // Fast-path eager flush trigger (at most one queued eager flush task at a time)
+        if (bufferQueue.size() >= batchSize
+                && flushScheduled.compareAndSet(false, true)
+                && flusherExecutor != null
+                && !flusherExecutor.isShutdown()) {
             flusherExecutor.execute(this::flushBatch);
         }
 
@@ -110,41 +114,43 @@ public class AsyncLogBatchProcessor {
      * Drains available logs in micro-batches and writes them in bulk to Lucene.
      */
     public synchronized void flushBatch() {
-        if (bufferQueue == null || bufferQueue.isEmpty()) {
-            return;
-        }
-
-        List<LogEntry> batch = new ArrayList<>(batchSize);
-        bufferQueue.drainTo(batch, batchSize);
-
-        if (batch.isEmpty()) {
-            return;
-        }
-
         try {
-            // 1. Bulk index to Lucene
-            if (logIndexer != null) {
-                logIndexer.indexBatch(batch);
-                totalIndexed.addAndGet(batch.size());
+            if (bufferQueue == null || bufferQueue.isEmpty()) {
+                return;
             }
-            batchesProcessed.incrementAndGet();
 
-            // 2. Broadcast sampled logs to WebSocket Live Tail without choking UI clients
-            if (liveTailWebSocketHandler != null && websocketSampleRate > 0) {
-                int count = 0;
-                for (LogEntry log : batch) {
-                    if (count++ % websocketSampleRate == 0) {
-                        liveTailWebSocketHandler.broadcastLog(
-                                log.timestamp(),
-                                log.level(),
-                                log.service(),
-                                log.message()
-                        );
+            List<LogEntry> batch = new ArrayList<>(batchSize);
+            while (bufferQueue.drainTo(batch, batchSize) > 0) {
+                try {
+                    // 1. Bulk index to Lucene
+                    if (logIndexer != null) {
+                        logIndexer.indexBatch(batch);
+                        totalIndexed.addAndGet(batch.size());
                     }
+                    batchesProcessed.incrementAndGet();
+
+                    // 2. Broadcast sampled logs to WebSocket Live Tail without choking UI clients
+                    if (liveTailWebSocketHandler != null && websocketSampleRate > 0) {
+                        int count = 0;
+                        for (LogEntry log : batch) {
+                            if (count++ % websocketSampleRate == 0) {
+                                liveTailWebSocketHandler.broadcastLog(
+                                        log.timestamp(),
+                                        log.level(),
+                                        log.service(),
+                                        log.message()
+                                );
+                            }
+                        }
+                    }
+                } catch (IOException e) {
+                    logger.error("Failed to index log batch of size {}: {}", batch.size(), e.getMessage(), e);
+                } finally {
+                    batch.clear();
                 }
             }
-        } catch (IOException e) {
-            logger.error("Failed to index log batch of size {}: {}", batch.size(), e.getMessage(), e);
+        } finally {
+            flushScheduled.set(false);
         }
     }
 

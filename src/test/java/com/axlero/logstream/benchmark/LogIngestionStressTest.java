@@ -59,10 +59,8 @@ public class LogIngestionStressTest {
                 Random rand = new Random();
                 CountDownLatch workerLatch = new CountDownLatch(1);
 
-                LogIngestionServiceGrpc.LogIngestionServiceStub stub = MetadataUtils.newAttachHeadersInterceptor(metadata)
-                        .interceptCall(null, null, null) == null
-                        ? LogIngestionServiceGrpc.newStub(channel).withInterceptors(MetadataUtils.newAttachHeadersInterceptor(metadata))
-                        : LogIngestionServiceGrpc.newStub(channel).withInterceptors(MetadataUtils.newAttachHeadersInterceptor(metadata));
+                LogIngestionServiceGrpc.LogIngestionServiceStub stub = LogIngestionServiceGrpc.newStub(channel)
+                        .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(metadata));
 
                 StreamObserver<LogResponse> responseObserver = new StreamObserver<>() {
                     @Override public void onNext(LogResponse value) {}
