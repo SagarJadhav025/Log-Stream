@@ -71,6 +71,7 @@ public class LogIndexer {
         IndexWriterConfig cfg = new IndexWriterConfig(new StandardAnalyzer());
         cfg.setRAMBufferSizeMB(ramBufferMb);
         cfg.setMergePolicy(mergePolicy);
+        cfg.setUseCompoundFile(false); // skip .cfs packing on flush for higher write throughput
         cfg.setOpenMode(IndexWriterConfig.OpenMode.CREATE_OR_APPEND);
 
         writer = new IndexWriter(directory, cfg);
