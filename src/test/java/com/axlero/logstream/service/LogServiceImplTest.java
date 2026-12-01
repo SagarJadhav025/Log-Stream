@@ -3,29 +3,34 @@ package com.axlero.logstream.service;
 
 import com.axlero.logstream.grpc.LogMessage;
 import com.axlero.logstream.grpc.LogResponse;
-import com.axlero.logstream.streaming.LiveTailWebSocketHandler;
+import com.axlero.logstream.pipeline.AsyncLogBatchProcessor;
+import com.axlero.logstream.pipeline.LogEntry;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-
-import java.time.Instant;
+import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 class LogServiceImplTest {
 
-    private LiveTailWebSocketHandler liveTailWebSocketHandler;
+    private AsyncLogBatchProcessor asyncLogBatchProcessor;
     private LogServiceImpl logService;
 
     @BeforeEach
     void setUp() {
-        liveTailWebSocketHandler = mock(LiveTailWebSocketHandler.class);
-        logService = new LogServiceImpl(liveTailWebSocketHandler);
+        asyncLogBatchProcessor = mock(AsyncLogBatchProcessor.class);
+
+        when(asyncLogBatchProcessor.enqueue(any(LogEntry.class)))
+                .thenReturn(true);
+
+        logService = new LogServiceImpl(asyncLogBatchProcessor);
     }
 
     @Test
-    void shouldBroadcastIncomingLog() {
+    void shouldEnqueueIncomingLog() {
         StreamObserver<LogResponse> responseObserver = mock(StreamObserver.class);
         StreamObserver<LogMessage> requestObserver =
                 logService.streamLogs(responseObserver);
@@ -39,12 +44,21 @@ class LogServiceImplTest {
 
         requestObserver.onNext(message);
 
-        verify(liveTailWebSocketHandler).broadcastLog(
-                Instant.parse("2026-11-23T10:15:30Z").toEpochMilli(),
-                "ERROR",
-                "payment-service",
-                "Payment processing failed"
+        ArgumentCaptor<LogEntry> captor =
+                ArgumentCaptor.forClass(LogEntry.class);
+
+        verify(asyncLogBatchProcessor).enqueue(captor.capture());
+
+        LogEntry entry = captor.getValue();
+
+        assertEquals(
+                java.time.Instant.parse("2026-11-23T10:15:30Z").toEpochMilli(),
+                entry.timestamp()
         );
+        assertEquals("ERROR", entry.level());
+        assertEquals("payment-service", entry.service());
+        assertEquals("Payment processing failed", entry.message());
+        assertEquals(0L, entry.responseTime());
 
         verifyNoInteractions(responseObserver);
     }
@@ -68,18 +82,18 @@ class LogServiceImplTest {
 
         long afterCall = System.currentTimeMillis();
 
-        org.mockito.ArgumentCaptor<Long> timestampCaptor =
-                org.mockito.ArgumentCaptor.forClass(Long.class);
+        ArgumentCaptor<LogEntry> captor =
+                ArgumentCaptor.forClass(LogEntry.class);
 
-        verify(liveTailWebSocketHandler).broadcastLog(
-                timestampCaptor.capture(),
-                eq("INFO"),
-                eq("auth-service"),
-                eq("User authenticated")
-        );
+        verify(asyncLogBatchProcessor).enqueue(captor.capture());
 
-        assertTrue(timestampCaptor.getValue() >= beforeCall);
-        assertTrue(timestampCaptor.getValue() <= afterCall);
+        LogEntry entry = captor.getValue();
+
+        assertTrue(entry.timestamp() >= beforeCall);
+        assertTrue(entry.timestamp() <= afterCall);
+        assertEquals("INFO", entry.level());
+        assertEquals("auth-service", entry.service());
+        assertEquals("User authenticated", entry.message());
     }
 
     @Test
@@ -101,18 +115,18 @@ class LogServiceImplTest {
 
         long afterCall = System.currentTimeMillis();
 
-        org.mockito.ArgumentCaptor<Long> timestampCaptor =
-                org.mockito.ArgumentCaptor.forClass(Long.class);
+        ArgumentCaptor<LogEntry> captor =
+                ArgumentCaptor.forClass(LogEntry.class);
 
-        verify(liveTailWebSocketHandler).broadcastLog(
-                timestampCaptor.capture(),
-                eq("WARN"),
-                eq("inventory-service"),
-                eq("Low stock warning")
-        );
+        verify(asyncLogBatchProcessor).enqueue(captor.capture());
 
-        assertTrue(timestampCaptor.getValue() >= beforeCall);
-        assertTrue(timestampCaptor.getValue() <= afterCall);
+        LogEntry entry = captor.getValue();
+
+        assertTrue(entry.timestamp() >= beforeCall);
+        assertTrue(entry.timestamp() <= afterCall);
+        assertEquals("WARN", entry.level());
+        assertEquals("inventory-service", entry.service());
+        assertEquals("Low stock warning", entry.message());
     }
 
     @Test
@@ -135,8 +149,8 @@ class LogServiceImplTest {
 
         requestObserver.onCompleted();
 
-        org.mockito.ArgumentCaptor<LogResponse> responseCaptor =
-                org.mockito.ArgumentCaptor.forClass(LogResponse.class);
+        ArgumentCaptor<LogResponse> responseCaptor =
+                ArgumentCaptor.forClass(LogResponse.class);
 
         verify(responseObserver).onNext(responseCaptor.capture());
         verify(responseObserver).onCompleted();
@@ -144,11 +158,13 @@ class LogServiceImplTest {
         LogResponse response = responseCaptor.getValue();
 
         assertTrue(response.getSuccess());
-        assertEquals("Successfully ingested 2 logs.",
-                response.getStatusMessage());
+        assertEquals(
+                "Successfully ingested 2 logs (Enqueued: 2).",
+                response.getStatusMessage()
+        );
 
-        verify(liveTailWebSocketHandler, times(2))
-                .broadcastLog(anyLong(), anyString(), anyString(), anyString());
+        verify(asyncLogBatchProcessor, times(2))
+                .enqueue(any(LogEntry.class));
     }
 
     @Test
@@ -157,9 +173,11 @@ class LogServiceImplTest {
         StreamObserver<LogMessage> requestObserver =
                 logService.streamLogs(responseObserver);
 
-        requestObserver.onError(new RuntimeException("Simulated stream failure"));
+        requestObserver.onError(
+                new RuntimeException("Simulated stream failure")
+        );
 
         verifyNoInteractions(responseObserver);
-        verifyNoInteractions(liveTailWebSocketHandler);
+        verifyNoInteractions(asyncLogBatchProcessor);
     }
 }
