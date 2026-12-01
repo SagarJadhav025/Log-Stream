@@ -10,49 +10,54 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
-import static org.junit.jupiter.api.Assertions.*;
+import java.time.Instant;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class LogServiceImplTest {
 
-    private AsyncLogBatchProcessor asyncLogBatchProcessor;
+    private AsyncLogBatchProcessor processor;
     private LogServiceImpl logService;
 
     @BeforeEach
     void setUp() {
-        asyncLogBatchProcessor = mock(AsyncLogBatchProcessor.class);
+        processor = mock(AsyncLogBatchProcessor.class);
+        when(processor.enqueue(any(LogEntry.class))).thenReturn(true);
+        logService = new LogServiceImpl(processor);
+    }
 
-        when(asyncLogBatchProcessor.enqueue(any(LogEntry.class)))
-                .thenReturn(true);
-
-        logService = new LogServiceImpl(asyncLogBatchProcessor);
+    private LogEntry captureSingleEntry() {
+        ArgumentCaptor<LogEntry> captor =
+                ArgumentCaptor.forClass(LogEntry.class);
+        verify(processor).enqueue(captor.capture());
+        return captor.getValue();
     }
 
     @Test
-    void shouldEnqueueIncomingLog() {
-        StreamObserver<LogResponse> responseObserver = mock(StreamObserver.class);
+    void shouldEnqueueLogWithParsedIsoTimestamp() {
+        StreamObserver<LogResponse> responseObserver =
+                mock(StreamObserver.class);
         StreamObserver<LogMessage> requestObserver =
                 logService.streamLogs(responseObserver);
 
-        LogMessage message = LogMessage.newBuilder()
+        requestObserver.onNext(LogMessage.newBuilder()
                 .setTimestamp("2026-11-23T10:15:30Z")
                 .setLevel("ERROR")
                 .setServiceName("payment-service")
                 .setMessage("Payment processing failed")
-                .build();
+                .build());
 
-        requestObserver.onNext(message);
-
-        ArgumentCaptor<LogEntry> captor =
-                ArgumentCaptor.forClass(LogEntry.class);
-
-        verify(asyncLogBatchProcessor).enqueue(captor.capture());
-
-        LogEntry entry = captor.getValue();
+        LogEntry entry = captureSingleEntry();
 
         assertEquals(
-                java.time.Instant.parse("2026-11-23T10:15:30Z").toEpochMilli(),
+                Instant.parse("2026-11-23T10:15:30Z").toEpochMilli(),
                 entry.timestamp()
         );
         assertEquals("ERROR", entry.level());
@@ -65,32 +70,26 @@ class LogServiceImplTest {
 
     @Test
     void shouldUseCurrentTimeWhenTimestampIsInvalid() {
-        StreamObserver<LogResponse> responseObserver = mock(StreamObserver.class);
+        StreamObserver<LogResponse> responseObserver =
+                mock(StreamObserver.class);
         StreamObserver<LogMessage> requestObserver =
                 logService.streamLogs(responseObserver);
 
-        long beforeCall = System.currentTimeMillis();
+        long before = System.currentTimeMillis();
 
-        LogMessage message = LogMessage.newBuilder()
+        requestObserver.onNext(LogMessage.newBuilder()
                 .setTimestamp("invalid-timestamp")
                 .setLevel("INFO")
                 .setServiceName("auth-service")
                 .setMessage("User authenticated")
-                .build();
+                .build());
 
-        requestObserver.onNext(message);
+        long after = System.currentTimeMillis();
 
-        long afterCall = System.currentTimeMillis();
+        LogEntry entry = captureSingleEntry();
 
-        ArgumentCaptor<LogEntry> captor =
-                ArgumentCaptor.forClass(LogEntry.class);
-
-        verify(asyncLogBatchProcessor).enqueue(captor.capture());
-
-        LogEntry entry = captor.getValue();
-
-        assertTrue(entry.timestamp() >= beforeCall);
-        assertTrue(entry.timestamp() <= afterCall);
+        assertTrue(entry.timestamp() >= before);
+        assertTrue(entry.timestamp() <= after);
         assertEquals("INFO", entry.level());
         assertEquals("auth-service", entry.service());
         assertEquals("User authenticated", entry.message());
@@ -98,40 +97,54 @@ class LogServiceImplTest {
 
     @Test
     void shouldUseCurrentTimeWhenTimestampIsBlank() {
-        StreamObserver<LogResponse> responseObserver = mock(StreamObserver.class);
+        StreamObserver<LogResponse> responseObserver =
+                mock(StreamObserver.class);
         StreamObserver<LogMessage> requestObserver =
                 logService.streamLogs(responseObserver);
 
-        long beforeCall = System.currentTimeMillis();
+        long before = System.currentTimeMillis();
 
-        LogMessage message = LogMessage.newBuilder()
+        requestObserver.onNext(LogMessage.newBuilder()
                 .setTimestamp("   ")
                 .setLevel("WARN")
                 .setServiceName("inventory-service")
                 .setMessage("Low stock warning")
-                .build();
+                .build());
 
-        requestObserver.onNext(message);
+        long after = System.currentTimeMillis();
 
-        long afterCall = System.currentTimeMillis();
+        LogEntry entry = captureSingleEntry();
 
-        ArgumentCaptor<LogEntry> captor =
-                ArgumentCaptor.forClass(LogEntry.class);
-
-        verify(asyncLogBatchProcessor).enqueue(captor.capture());
-
-        LogEntry entry = captor.getValue();
-
-        assertTrue(entry.timestamp() >= beforeCall);
-        assertTrue(entry.timestamp() <= afterCall);
+        assertTrue(entry.timestamp() >= before);
+        assertTrue(entry.timestamp() <= after);
         assertEquals("WARN", entry.level());
         assertEquals("inventory-service", entry.service());
         assertEquals("Low stock warning", entry.message());
     }
 
     @Test
+    void shouldDefaultLevelAndServiceWhenMissing() {
+        StreamObserver<LogResponse> responseObserver =
+                mock(StreamObserver.class);
+        StreamObserver<LogMessage> requestObserver =
+                logService.streamLogs(responseObserver);
+
+        requestObserver.onNext(
+                LogMessage.newBuilder()
+                        .setMessage("bare log")
+                        .build()
+        );
+
+        LogEntry entry = captureSingleEntry();
+
+        assertEquals("INFO", entry.level());
+        assertEquals("default-service", entry.service());
+    }
+
+    @Test
     void shouldReturnSuccessfulResponseWhenStreamCompletes() {
-        StreamObserver<LogResponse> responseObserver = mock(StreamObserver.class);
+        StreamObserver<LogResponse> responseObserver =
+                mock(StreamObserver.class);
         StreamObserver<LogMessage> requestObserver =
                 logService.streamLogs(responseObserver);
 
@@ -163,13 +176,41 @@ class LogServiceImplTest {
                 response.getStatusMessage()
         );
 
-        verify(asyncLogBatchProcessor, times(2))
-                .enqueue(any(LogEntry.class));
+        verify(processor, times(2)).enqueue(any(LogEntry.class));
+    }
+
+    @Test
+    void shouldReportDroppedLogsWhenQueueRejects() {
+        when(processor.enqueue(any(LogEntry.class))).thenReturn(false);
+
+        StreamObserver<LogResponse> responseObserver =
+                mock(StreamObserver.class);
+        StreamObserver<LogMessage> requestObserver =
+                logService.streamLogs(responseObserver);
+
+        requestObserver.onNext(
+                LogMessage.newBuilder()
+                        .setMessage("dropped")
+                        .build()
+        );
+
+        requestObserver.onCompleted();
+
+        ArgumentCaptor<LogResponse> responseCaptor =
+                ArgumentCaptor.forClass(LogResponse.class);
+
+        verify(responseObserver).onNext(responseCaptor.capture());
+
+        assertEquals(
+                "Successfully ingested 1 logs (Enqueued: 0).",
+                responseCaptor.getValue().getStatusMessage()
+        );
     }
 
     @Test
     void shouldNotSendSuccessResponseWhenStreamErrors() {
-        StreamObserver<LogResponse> responseObserver = mock(StreamObserver.class);
+        StreamObserver<LogResponse> responseObserver =
+                mock(StreamObserver.class);
         StreamObserver<LogMessage> requestObserver =
                 logService.streamLogs(responseObserver);
 
@@ -178,6 +219,6 @@ class LogServiceImplTest {
         );
 
         verifyNoInteractions(responseObserver);
-        verifyNoInteractions(asyncLogBatchProcessor);
+        verifyNoInteractions(processor);
     }
 }

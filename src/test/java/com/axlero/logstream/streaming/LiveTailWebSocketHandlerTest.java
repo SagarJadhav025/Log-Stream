@@ -57,7 +57,7 @@ class LiveTailWebSocketHandlerTest {
 
         handler.broadcastLog(
                 1730000000000L,
-                "INFO",
+                "ERROR",
                 "auth-service",
                 "User authenticated successfully"
         );
@@ -65,8 +65,8 @@ class LiveTailWebSocketHandlerTest {
         verify(session).sendMessage(argThat((WebSocketMessage<?> message) -> {
             String payload = ((TextMessage) message).getPayload();
 
-            return payload.contains("\"level\":\"INFO\"")
-                    && payload.contains("\"service\":\"auth-service\"")
+            return payload.contains("\"l\":\"ERROR\"")
+                    && payload.contains("\"s\":\"auth-service\"")
                     && payload.contains("User authenticated successfully");
         }));
     }
@@ -113,7 +113,7 @@ class LiveTailWebSocketHandlerTest {
 
         handler.broadcastLog(
                 1730000000000L,
-                "INFO",
+                "ERROR",
                 "test-service",
                 "First line\nSecond line with \"quotes\" and \\ slash"
         );
@@ -132,19 +132,22 @@ class LiveTailWebSocketHandlerTest {
         handler.afterConnectionEstablished(session);
         clearInvocations(session);
 
-        handler.broadcastLog(
-                1730000000000L,
-                null,
-                null,
-                null
-        );
+        // INFO/DEBUG sampling forwards every fifth message.
+        for (int i = 0; i < 5; i++) {
+            handler.broadcastLog(
+                    1730000000000L,
+                    null,
+                    null,
+                    null
+            );
+        }
 
         verify(session).sendMessage(argThat((WebSocketMessage<?> message) -> {
             String payload = ((TextMessage) message).getPayload();
 
-            return payload.contains("\"level\":\"\"")
-                    && payload.contains("\"service\":\"\"")
-                    && payload.contains("\"message\":\"\"");
+            return payload.contains("\"l\":\"\"")
+                    && payload.contains("\"s\":\"\"")
+                    && payload.contains("\"m\":\"\"");
         }));
     }
 
@@ -160,15 +163,18 @@ class LiveTailWebSocketHandlerTest {
         handler.afterConnectionEstablished(session);
         clearInvocations(session);
 
-        handler.emitHeartbeatLogs();
+        // Heartbeat messages use INFO and are sampled 1 in 5.
+        for (int i = 0; i < 5; i++) {
+            handler.emitHeartbeatLogs();
+        }
 
         verify(session).sendMessage(argThat((WebSocketMessage<?> message) -> {
             String payload = ((TextMessage) message).getPayload();
 
-            return payload.contains("\"timestamp\":")
-                    && payload.contains("\"level\":")
-                    && payload.contains("\"service\":")
-                    && payload.contains("\"message\":");
+            return payload.contains("\"t\":")
+                    && payload.contains("\"l\":\"INFO\"")
+                    && payload.contains("\"s\":")
+                    && payload.contains("\"m\":");
         }));
     }
 }
