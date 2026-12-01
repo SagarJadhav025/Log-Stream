@@ -50,6 +50,8 @@ export default function App() {
   } = useLogPopups();
 
   const lpsCounter = useRef(0);
+  const wsTotalRef = useRef(0);
+  const statsAvailableRef = useRef(false);
   const wsRef = useRef(null);
   const pausedRef = useRef(paused);
   const ingestRef = useRef(ingestLogPopups);
@@ -77,10 +79,17 @@ export default function App() {
     const pollStats = async () => {
       try {
         const res = await authFetch('/api/logs/stats');
-        if (!res.ok || !active) return;
+        if (!res.ok || !active) {
+          if (active) {
+            setLps(lpsCounter.current);
+            lpsCounter.current = 0;
+          }
+          return;
+        }
         const data = await res.json();
+        statsAvailableRef.current = true;
         const backendTotal = Number(data.totalIngested ?? 0);
-        setTotalLogs(backendTotal);
+        setTotalLogs(Math.max(backendTotal, wsTotalRef.current));
         const delta = Math.max(0, backendTotal - lastBackendTotalRef.current);
         lastBackendTotalRef.current = backendTotal;
         setLps(delta > 0 ? delta : lpsCounter.current);
@@ -147,6 +156,10 @@ export default function App() {
             }));
 
             lpsCounter.current += items.length;
+            wsTotalRef.current += items.length;
+            if (!statsAvailableRef.current) {
+              setTotalLogs(wsTotalRef.current);
+            }
 
             let newErrors = 0;
             items.forEach(it => { if (it.level === 'ERROR') newErrors++; });

@@ -46,7 +46,7 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 // Allow static resources, swagger/actuator, and test mock receiver
                 .requestMatchers("/", "/index.html", "/static/**", "/assets/**", "/favicon.ico").permitAll()
-                .requestMatchers("/api/auth/**", "/actuator/health").permitAll()
+                .requestMatchers("/api/auth/**", "/actuator/health", "/api/logs/stats").permitAll()
                 .requestMatchers("/api/alerts/mock-receiver", "/api/alerts/received").permitAll()
 
                 // WebSocket handshake is verified by JwtWebSocketHandshakeInterceptor
