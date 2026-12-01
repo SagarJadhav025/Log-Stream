@@ -40,8 +40,16 @@ public class SecurityConfig {
                     .preload(true)
                 )
                 .contentSecurityPolicy(csp -> csp
-                    .policyDirectives("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; frame-ancestors 'none';")
-                )
+                        .policyDirectives(
+                                "default-src 'self'; " +
+                                        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://cdn.jsdelivr.net; " +
+                                        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+                                        "font-src 'self' https://fonts.gstatic.com data:; " +
+                                        "connect-src 'self' ws: wss:; " +
+                                        "img-src 'self' data: https:; " +
+                                        "frame-ancestors 'none';"
+                                )
+                        )
             )
             .authorizeHttpRequests(auth -> auth
                 // Allow static resources, swagger/actuator, and test mock receiver
